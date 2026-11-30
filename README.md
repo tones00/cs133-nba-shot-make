@@ -9,9 +9,10 @@ Dataset: Kaggle "NBA Shot Logs" (`data/shot_logs.csv`), 128,069 shots from Oct 2
 | Path | What it is |
 | --- | --- |
 | `data/shot_logs.csv` | Raw dataset (unchanged) |
-| `Project class notebooks/P1_initial_exploration_NBA_final.ipynb` | Data exploration, cleaning, grouped train/test split, logistic regression |
+| `Project class notebooks/P1_initial_exploration_NBA_final.ipynb` | Data exploration (EDA questions Q1 to Q9), cleaning, grouped train/test split, logistic regression |
 | `Project class notebooks/P2_model_comparison.ipynb` | Logistic regression vs random forest vs gradient boosting, 5-fold GroupKFold CV, test of the best model |
 | `app/dashboard.py` | Interactive Panel dashboard |
+| `app/train_model.py`, `app/shot_model.joblib` | Rebuilds and saves the best model from P2 (gradient boosting) for the dashboard's Shot predictor |
 | `figures/`, `results/` | Plots and tables saved by the notebooks |
 | `requirements.txt` | Python libraries |
 
@@ -45,6 +46,12 @@ How to use it:
 We limited the choices on purpose so every combination gives a readable plot. Hover a point to see how many shots it is based on.
 
 The page also shows four stat cards and a 2-pointer vs 3-pointer donut for the chosen shooter. The current choices are saved in the URL, so a view can be bookmarked, for example `http://localhost:5006/dashboard?player=stephen+curry&plot=Line`.
+
+### Shot predictor
+
+The bottom card uses our best model from P2 (gradient boosting, trained on the 716 training games only). Move the sliders to set up a shot and it shows the model's make chance, the real FG% on similar shots, and the model's make chance across all distances. The model does not know who is shooting. Picking a shooter moves the sliders to that player's typical shot and adds their real results, including how their season FG% compares to what the model expected.
+
+The model file `app/shot_model.joblib` is included. To rebuild it (about 2 seconds), run `python app/train_model.py` from the repo root. If the file cannot be loaded, for example with a different scikit-learn version, the dashboard retrains it on startup.
 
 ## Run the notebooks
 

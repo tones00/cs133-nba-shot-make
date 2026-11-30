@@ -18,9 +18,12 @@ Run from the repo root:
     panel serve app/dashboard.py --show
 """
 
+import sys
 from io import StringIO
 from pathlib import Path
 
+import joblib
+import numpy as np
 import pandas as pd
 import panel as pn
 import plotly.express as px
@@ -110,6 +113,18 @@ UI_CSS = f"""
           letter-spacing: 0.07em; }}
 .hr {{ height: 1px; background: {BORDER}; margin: 4px 0; }}
 .note {{ font-size: 12px; color: {FAINT}; line-height: 1.5; }}
+.pred {{ background: {PANEL_2}; border: 1px solid {BORDER}; border-radius: 12px; padding: 14px 16px; margin-bottom: 10px; }}
+.pred-label {{ font-size: 12.5px; color: {MUTED}; }}
+.pred-value {{ font-size: 44px; font-weight: 700; letter-spacing: -0.03em; color: {ACCENT};
+               font-variant-numeric: tabular-nums; line-height: 1.1; margin-top: 4px; }}
+.pred-value span {{ font-size: 24px; margin-left: 2px; }}
+.pred-sub {{ font-size: 12.5px; color: {MUTED}; margin-top: 4px; }}
+.pred-bar {{ height: 8px; background: {BG}; border-radius: 999px; margin-top: 12px; overflow: hidden; border: 1px solid {BORDER}; }}
+.pred-bar div {{ height: 100%; background: {ACCENT}; border-radius: 999px; }}
+.cmp {{ display: grid; grid-template-columns: 1fr auto; column-gap: 12px; padding: 9px 2px;
+        border-bottom: 1px solid {BORDER}; font-size: 13px; color: {MUTED}; }}
+.cmp b {{ color: {TEXT}; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }}
+.cmp em {{ grid-column: 1 / -1; font-style: normal; font-size: 12px; color: {FAINT}; }}
 .foot {{ font-size: 12px; color: {FAINT}; text-align: center; padding: 6px 0 18px; }}
 """
 
@@ -162,6 +177,19 @@ PRIMARY_CSS = f"""
 .bk-btn a, .bk-btn span, .bk-btn label {{ display: flex; align-items: center; justify-content: center;
   width: 100%; height: 100%; color: #04150d !important; text-decoration: none; }}
 .bk-btn:hover, button:hover {{ filter: brightness(1.06); }}
+"""
+
+SLIDER_CSS = f"""
+:host {{ font-family: {FONT}; }}
+.bk-slider-title {{ color: {MUTED} !important; font-size: 12.5px; font-family: {FONT}; }}
+.bk-slider-value {{ color: {TEXT} !important; font-weight: 600; }}
+.noUi-target {{ background: {PANEL_2} !important; border: 1px solid {BORDER} !important;
+               box-shadow: none !important; height: 6px !important; border-radius: 999px !important; }}
+.noUi-connect {{ background: {ACCENT} !important; }}
+.noUi-handle {{ background: {TEXT} !important; border: 2px solid {ACCENT} !important; box-shadow: none !important;
+               border-radius: 50% !important; width: 16px !important; height: 16px !important;
+               top: -6px !important; right: -8px !important; cursor: grab; }}
+.noUi-handle:before, .noUi-handle:after {{ display: none !important; }}
 """
 
 pn.extension("plotly", raw_css=[PAGE_CSS])
@@ -245,7 +273,8 @@ def display_name(raw):
     return " ".join(words)
 
 
-DATA = load_data()
+# Cached across browser sessions so each new visitor does not re-read the CSV.
+DATA = pn.state.as_cached("shot_data", load_data)
 LEAGUE_FG = DATA["FGM"].mean() * 100
 
 # Select options: display name -> raw name used in the data.
@@ -434,6 +463,143 @@ def distance_head(player):
     )
 
 
+# =============================================================================
+# Shot predictor (gradient boosting model from P2)
+# =============================================================================
+APP_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(APP_DIR))
+import train_model  # noqa: E402  (same folder; holds the P2 cleaning and model settings)
+
+
+def load_model():
+    """Load the saved P2 model, or retrain it (about 2 seconds) if the file is missing or
+    was saved with a different scikit-learn version."""
+    try:
+        return joblib.load(train_model.MODEL_PATH)
+    except Exception:
+        return train_model.build_model()
+
+
+MODEL = pn.state.as_cached("shot_model", load_model)
+FEATURES = MODEL["features"]
+THREE_PT_FROM = 22.0   # at 22 ft and beyond most shots in the data are 3-pointers
+
+# Shots the model can score (shot clock present), with model probabilities.
+def score_rows():
+    """Model rows with the model's make probability for every shot (cached)."""
+    rows = train_model.model_rows(DATA)
+    rows["P_MAKE"] = MODEL["model"].predict_proba(rows[FEATURES])[:, 1]
+    return rows
+
+
+MODEL_ROWS = pn.state.as_cached("scored_rows", score_rows)
+
+SLIDER_SPECS = {   # feature -> (label, start, end, step)
+    "SHOT_DIST": ("Shot distance (ft)", 0.0, 35.0, 0.5),
+    "CLOSE_DEF_DIST": ("Closest defender (ft)", 0.0, 20.0, 0.5),
+    "SHOT_CLOCK": ("Shot clock left (s)", 0.0, 24.0, 0.5),
+    "DRIBBLES": ("Dribbles before the shot", 0, 20, 1),
+    "TOUCH_TIME": ("Touch time (s)", 0.0, 24.0, 0.5),
+}
+
+
+def typical_shot(player):
+    """Median shot conditions for a player (or the league), used to set the sliders."""
+    rows = MODEL_ROWS if player == ALL_PLAYERS else MODEL_ROWS[MODEL_ROWS["player_name"] == player]
+    if rows.empty:
+        rows = MODEL_ROWS
+    med = rows[FEATURES].median()
+    return {f: (int(round(med[f])) if f == "DRIBBLES" else round(float(med[f]) * 2) / 2)
+            for f in SLIDER_SPECS} | {"PERIOD": float(med["PERIOD"]), "GAME_CLOCK_SECONDS": float(med["GAME_CLOCK_SECONDS"])}
+
+
+def predict_make(shot, distances=None):
+    """Model make probability for one shot, or for the same shot at many distances."""
+    dists = np.atleast_1d(shot["SHOT_DIST"] if distances is None else distances)
+    X = pd.DataFrame({f: np.full(len(dists), shot.get(f, 0), dtype=float) for f in FEATURES})
+    X["SHOT_DIST"] = dists
+    X["PTS_TYPE"] = np.where(dists >= THREE_PT_FROM, 3, 2)
+    return MODEL["model"].predict_proba(X[FEATURES])[:, 1]
+
+
+def similar_shots(rows, shot):
+    """Real shots close to the slider settings: distance within 2 ft, defender within 1.5 ft."""
+    near = (rows["SHOT_DIST"].sub(shot["SHOT_DIST"]).abs() <= 2) & \
+           (rows["CLOSE_DEF_DIST"].sub(shot["CLOSE_DEF_DIST"]).abs() <= 1.5)
+    return rows[near]
+
+
+def predictor_summary(player, dist, defender, clock, dribbles, touch):
+    """Big number for the model's make chance plus real-data comparisons."""
+    shot = typical_shot(player) | {"SHOT_DIST": dist, "CLOSE_DEF_DIST": defender,
+                                   "SHOT_CLOCK": clock, "DRIBBLES": dribbles, "TOUCH_TIME": touch}
+    p = predict_make(shot)[0] * 100
+    kind = "3-pointer" if dist >= THREE_PT_FROM else "2-pointer"
+
+    league = similar_shots(MODEL_ROWS, shot)
+    lines = [f'<div class="cmp"><span>League, similar shots</span><b>'
+             f'{league["FGM"].mean() * 100:.1f}%</b><em>{len(league):,} shots</em></div>'
+             if len(league) else '<div class="cmp"><span>League, similar shots</span><b>\u2013</b><em>none</em></div>']
+    if player != ALL_PLAYERS:
+        mine = similar_shots(MODEL_ROWS[MODEL_ROWS["player_name"] == player], shot)
+        val = f'{mine["FGM"].mean() * 100:.1f}%' if len(mine) else "\u2013"
+        note = f"{len(mine):,} shots" + (" (small sample)" if 0 < len(mine) < 30 else "") if len(mine) else "none"
+        lines.append(f'<div class="cmp"><span>{label_for(player)}, similar shots</span><b>{val}</b><em>{note}</em></div>')
+
+        # Whole-season view: what the model expected from this player's shots vs what happened.
+        rows = MODEL_ROWS[MODEL_ROWS["player_name"] == player]
+        exp, act = rows["P_MAKE"].mean() * 100, rows["FGM"].mean() * 100
+        diff = act - exp
+        arrow = f'<span class="up">&#9650; {diff:.1f} pts</span>' if diff >= 0 else f'<span class="down">&#9660; {abs(diff):.1f} pts</span>'
+        lines.append(f'<div class="cmp"><span>Season: model expected vs actual</span>'
+                     f'<b>{exp:.1f}% \u2192 {act:.1f}%</b><em>{arrow} over {len(rows):,} shots</em></div>')
+
+    return html_pane(f"""
+      <div class="pred">
+        <div class="pred-label">Model make chance</div>
+        <div class="pred-value">{p:.0f}<span>%</span></div>
+        <div class="pred-sub">for a {dist:g} ft {kind} with the closest defender {defender:g} ft away</div>
+        <div class="pred-bar"><div style="width:{p:.1f}%"></div></div>
+      </div>
+      {''.join(lines)}""")
+
+
+def predictor_curve(player, dist, defender, clock, dribbles, touch):
+    """Model make chance across distances (other sliders held fixed) vs the player's real FG%."""
+    shot = typical_shot(player) | {"SHOT_DIST": dist, "CLOSE_DEF_DIST": defender,
+                                   "SHOT_CLOCK": clock, "DRIBBLES": dribbles, "TOUCH_TIME": touch}
+    grid = np.arange(0, 35.5, 0.5)
+    curve = predict_make(shot, grid) * 100
+
+    rows = MODEL_ROWS if player == ALL_PLAYERS else MODEL_ROWS[MODEL_ROWS["player_name"] == player]
+    bins = (rows["SHOT_DIST"].clip(upper=33) // 3 * 3 + 1.5)
+    real = rows.groupby(bins)["FGM"].agg(["mean", "size"])
+    real = real[real["size"] >= 5]
+
+    fig = go.Figure([
+        go.Scatter(x=grid, y=curve, mode="lines", name="Model (other sliders fixed)",
+                   line=dict(color=ACCENT, width=2.5),
+                   hovertemplate="%{x:g} ft: model %{y:.1f}%<extra></extra>"),
+        go.Scatter(x=real.index, y=real["mean"] * 100, mode="markers",
+                   name=f"{label_for(player)} actual FG% (3 ft bins)",
+                   customdata=real["size"],
+                   marker=dict(size=9, color=BLUE, line=dict(color=PANEL, width=2)),
+                   hovertemplate="%{x:g} ft bin: actual %{y:.1f}% (%{customdata:,} shots)<extra></extra>"),
+        go.Scatter(x=[dist], y=[predict_make(shot)[0] * 100], mode="markers", name="Your shot",
+                   marker=dict(size=14, color=TEXT, symbol="circle-open", line=dict(width=3, color=TEXT)),
+                   hovertemplate="Your shot: %{y:.1f}%<extra></extra>"),
+    ])
+    style_figure(fig, height=340)
+    fig.update_layout(
+        showlegend=True, margin=dict(l=8, r=8, t=8, b=8),
+        legend=dict(orientation="h", x=0, y=-0.28, yanchor="top", font=dict(color=MUTED, size=12),
+                    bgcolor="rgba(0,0,0,0)"),
+    )
+    fig.update_xaxes(title_text="Shot distance (ft)", range=[-0.5, 35.5], dtick=5)
+    fig.update_yaxes(title_text="Make chance", ticksuffix="%", range=[0, 100], dtick=20)
+    return fig
+
+
 def make_donut(player):
     """Donut chart of the shooter's shot mix (2-pointers vs 3-pointers)."""
     df = filter_player(player)
@@ -594,6 +760,34 @@ download_w = pn.widgets.FileDownload(
     margin=(8, 0, 4, 0),
 )
 
+# Sliders for the Shot predictor. They reset to the shooter's typical shot
+# whenever the shooter changes.
+_start = typical_shot(player_w.value)
+pred_sliders = {}
+for feat, (lbl, lo, hi, step) in SLIDER_SPECS.items():
+    cls = pn.widgets.IntSlider if feat == "DRIBBLES" else pn.widgets.FloatSlider
+    extra = {} if feat == "DRIBBLES" else {"format": "0.0"}
+    pred_sliders[feat] = cls(name=lbl, start=lo, end=hi, step=step, value=_start[feat], **extra,
+                             sizing_mode="stretch_width", stylesheets=[SLIDER_CSS], margin=(6, 4, 10, 4))
+
+
+def reset_sliders(event):
+    """Move the predictor sliders to the newly chosen shooter's typical shot."""
+    shot = typical_shot(event.new)
+    for feat, slider in pred_sliders.items():
+        slider.value = shot[feat]
+
+
+player_w.param.watch(reset_sliders, "value")
+# The shooter can also come from the URL, which is applied after the page loads.
+pn.state.onload(lambda: reset_sliders(type("E", (), {"new": player_w.value})))
+
+reset_btn = pn.widgets.Button(name="Reset to typical shot", sizing_mode="stretch_width",
+                              stylesheets=[SEGMENT_CSS.replace(".bk-btn-group ", "")], margin=(8, 4, 0, 4))
+reset_btn.on_click(lambda e: reset_sliders(type("E", (), {"new": player_w.value})))
+_pred_args = [player_w] + list(pred_sliders.values())
+
+
 # =============================================================================
 # Layout
 # =============================================================================
@@ -635,6 +829,22 @@ mix_card = pn.Column(
     styles=CARD_STYLE, width=300, margin=0,
 )
 
+predictor_card = pn.Column(
+    html_pane('<div class="card-head"><div class="card-title">Shot predictor</div>'
+              '<div class="card-sub">Our best model (gradient boosting, test ROC AUC 0.640) '
+              'scores a shot from conditions known before the release. It does not know who is '
+              'shooting, so picking a shooter sets the sliders to that player\'s typical shot and '
+              'adds their real results for comparison.</div></div>', margin=(0, 0, 8, 0)),
+    pn.Row(
+        pn.Column(*pred_sliders.values(), reset_btn, width=280, margin=(0, 12, 0, 0)),
+        pn.Column(pn.bind(predictor_summary, *_pred_args), width=320, margin=(0, 12, 0, 0)),
+        pn.pane.Plotly(pn.bind(predictor_curve, *_pred_args), sizing_mode="stretch_width",
+                       config={"displayModeBar": False, "responsive": True}),
+        sizing_mode="stretch_width", margin=0,
+    ),
+    styles=CARD_STYLE, sizing_mode="stretch_width", margin=0,
+)
+
 distance_card = pn.Column(
     pn.bind(distance_head, player_w),
     pn.pane.Plotly(pn.bind(make_distance_figure, player_w), sizing_mode="stretch_width",
@@ -648,6 +858,8 @@ content = pn.Column(
     pn.Row(main_chart, mix_card, sizing_mode="stretch_width", margin=0),
     pn.Spacer(height=16),
     distance_card,
+    pn.Spacer(height=16),
+    predictor_card,
     sizing_mode="stretch_width", margin=0,
 )
 
