@@ -1,0 +1,5 @@
+,value
+model,Gradient boosting
+test accuracy,0.613736196067162
+test roc auc,0.6404056373370106
+always-miss accuracy (test),0.5378299601789893

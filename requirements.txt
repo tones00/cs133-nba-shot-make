@@ -1,0 +1,10 @@
+ipykernel==7.4.0
+jupyter==1.1.1
+kagglehub==1.0.3
+matplotlib==3.11.2
+numpy==2.5.5
+pandas==3.1.1
+panel==1.11.1
+plotly==7.2.0
+scikit-learn==1.9.1
+seaborn==0.13.2
