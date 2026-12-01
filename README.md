@@ -9,8 +9,8 @@ Dataset: Kaggle "NBA Shot Logs" (`data/shot_logs.csv`), 128,069 shots from Oct 2
 | Path | What it is |
 | --- | --- |
 | `data/shot_logs.csv` | Raw dataset (unchanged) |
-| `Project class notebooks/P1_initial_exploration_NBA_final.ipynb` | Data exploration (EDA questions Q1 to Q9), cleaning, grouped train/test split, logistic regression |
-| `Project class notebooks/P2_model_comparison.ipynb` | Logistic regression vs random forest vs gradient boosting, 5-fold GroupKFold CV, test of the best model |
+| `Project class notebooks/P1_initial_exploration_NBA_final.ipynb` | Data exploration (EDA questions Q1 to Q9) |
+| `Project class notebooks/P2_model_comparison.ipynb` | Cleaning, grouped train/test split, logistic regression vs random forest vs gradient boosting, 5-fold GroupKFold CV, test of the best model |
 | `app/dashboard.py` | Interactive Panel dashboard |
 | `app/train_model.py`, `app/shot_model.joblib` | Rebuilds and saves the best model from P2 (gradient boosting) for the dashboard's Shot predictor |
 | `figures/`, `results/` | Plots and tables saved by the notebooks |

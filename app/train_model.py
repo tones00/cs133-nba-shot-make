@@ -30,7 +30,7 @@ DATA_PATH = ROOT / "data" / "shot_logs.csv"
 MODEL_PATH = Path(__file__).resolve().parent / "shot_model.joblib"
 RANDOM_STATE = 42
 
-# Same feature list and order as P1 and P2.
+# Same feature list and order as P2.
 FEATURES = [
     "SHOT_DIST", "CLOSE_DEF_DIST", "SHOT_CLOCK", "GAME_CLOCK_SECONDS",
     "DRIBBLES", "TOUCH_TIME", "PERIOD", "PTS_TYPE",
@@ -38,7 +38,7 @@ FEATURES = [
 
 
 def model_rows(df):
-    """Apply the P1/P2 cleaning and add GAME_CLOCK_SECONDS."""
+    """Apply the P2 cleaning and add GAME_CLOCK_SECONDS."""
     out = df.loc[df["SHOT_CLOCK"].notna() & (df["TOUCH_TIME"] >= 0)].copy()
     out["GAME_CLOCK_SECONDS"] = pd.to_timedelta("00:" + out["GAME_CLOCK"]).dt.total_seconds()
     return out
